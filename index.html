@@ -92,6 +92,8 @@ h1{font:600 clamp(32px,4vw,44px)/1.05 Fraunces,Georgia,serif;letter-spacing:-.02
 .solo .nm{font:600 16px "Work Sans",sans-serif;color:var(--ink);background:transparent;border:0;border-bottom:1px dashed var(--mute);padding:4px 2px;width:11em;max-width:100%}
 .nm:focus-visible{outline:2px solid #fff;outline-offset:2px;border-bottom-color:transparent}
 .solo .player{min-height:36px}
+.pc.mv{animation:souffle 2.4s cubic-bezier(.45,0,.55,1) infinite;will-change:opacity}
+@keyframes souffle{0%,100%{opacity:1}50%{opacity:.42}}
 .btn.big{width:100%}
 .solo .msg{text-align:center;margin-top:8px}
 .btn.big{min-height:56px;font-size:18px}
@@ -374,6 +376,8 @@ function captured(s,color){ // pièces de `color` capturées
 function render(){
   const s=cur(),oc=outcome(),chk=E.inCheck(s),ks=s.b.indexOf(s.t==='w'?'K':'k');
   const last=G.lasts[G.lasts.length-1]||[];
+  const ph=Math.round(performance.now()%2400); // phase continue : le clignotement ne repart pas à zéro à chaque rafraîchissement
+  const live=!oc.over&&(G.mode!=='online'||!!(ON&&ON.w&&ON.b));
   let h='';
   for(let d=0;d<64;d++){
     const i=G.flip?63-d:d,r=i>>3,c=i&7,p=s.b[i],dark=(r+c)%2===1;
@@ -383,7 +387,7 @@ function render(){
     const dr=d>>3,dc=d&7;
     h+='<button class="'+cls+'" data-i="'+i+'" aria-label="'+lab+'">'+
       (dc===0?'<span class="co r">'+(8-r)+'</span>':'')+(dr===7?'<span class="co f">'+'abcdefgh'[c]+'</span>':'')+
-      (p?'<span class="pc '+E.col(p)+'">'+GLYPH[p.toLowerCase()]+VS+'</span>':'')+'</button>';
+      (p?'<span class="pc '+E.col(p)+(live&&E.col(p)===s.t?' mv" style="animation-delay:-'+ph+'ms':'')+'">'+GLYPH[p.toLowerCase()]+VS+'</span>':'')+'</button>';
   }
   boardEl.innerHTML=h;
 
