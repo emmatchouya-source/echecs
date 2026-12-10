@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Jeu d'échecs</title>
-<meta name="description" content="Jeu d'échecs gratuit : contre l'ordinateur, à deux sur le même écran, ou en ligne avec un simple lien, sans compte.">
+<meta name="description" content="Jeu d'échecs en ligne gratuit, sans compte : clique sur Commencer, un autre visiteur accepte ta partie et vous jouez.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,600&family=Work+Sans:wght@400;500;600&family=Noto+Sans+Symbols+2&display=swap">
 <style>
@@ -87,6 +87,11 @@ h1{font:600 clamp(32px,4vw,44px)/1.05 Fraunces,Georgia,serif;letter-spacing:-.02
 .lst .btn{min-height:38px;flex:none;padding:4px 12px}
 .msg{font-size:14px;color:var(--mute);margin:0}
 .msg b{color:var(--ink)}
+.btn.big{min-height:56px;font-size:18px}
+.wait{display:flex;align-items:center;gap:10px}
+.dot{width:10px;height:10px;border-radius:50%;background:var(--brass);flex:none}
+@media(prefers-reduced-motion:no-preference){.dot{animation:pulse 1.2s ease-in-out infinite}}
+@keyframes pulse{50%{opacity:.25}}
 .code{font-weight:600;color:var(--brass);letter-spacing:.04em;white-space:nowrap}
 @media(max-width:860px){.game{grid-template-columns:minmax(0,1fr)}.table{max-width:640px}.side{grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr))}}
 @media(max-width:600px){.wrap{padding-top:14px}.status{margin-bottom:10px}.moves{max-height:200px}}
@@ -109,20 +114,16 @@ h1{font:600 clamp(32px,4vw,44px)/1.05 Fraunces,Georgia,serif;letter-spacing:-.02
     </div>
     <div class="side">
       <div class="card row">
-        <div><h2>Adversaire</h2><div class="seg" id="segMode"><button id="mAi" data-v="ai">L'ordinateur</button><button id="m2p" data-v="2p">À deux</button><button id="mOn" data-v="online">En ligne</button></div></div>
-        <div id="onBox" class="row" hidden></div>
-        <div id="aiOpts" class="row">
-          <div><h2>Vous jouez</h2><div class="seg" id="segSide"><button id="sW" data-v="w">Les blancs</button><button id="sB" data-v="b">Les noirs</button></div></div>
-          <div><h2>Niveau</h2><div class="seg" id="segLvl"><button id="l1" data-v="1">Facile</button><button id="l2" data-v="2">Moyen</button><button id="l3" data-v="3">Fort</button></div></div>
-        </div>
-        <div class="btns"><button class="btn main" id="bNew">Nouvelle partie</button><button class="btn" id="bUndo">Annuler</button><button class="btn" id="bFlip">Retourner</button></div>
+        <div id="onBox" class="row"></div>
+        <div hidden><div id="segMode"></div><div id="aiOpts"></div><div id="segSide"></div><div id="segLvl"></div><button id="bNew"></button><button id="bUndo"></button></div>
+        <button class="btn" id="bFlip">Retourner l'échiquier</button>
       </div>
       <div class="sheet">
         <h2>Feuille de partie</h2>
         <div class="moves" id="moves"></div>
         <div class="result" id="result"></div>
       </div>
-      <p class="note" id="note">Partie d'exemple : ouverture italienne après trois coups. « Nouvelle partie » repart de zéro.</p>
+      <p class="note" id="note" hidden></p>
     </div>
   </div>
 </div>
@@ -405,9 +406,9 @@ function render(){
   else if(thinking)st="L'ordinateur réfléchit…";
   else if(G.mode==='online'){
     const nm=c=>{const n=c==='w'?ON&&ON.wn:ON&&ON.bn;return n?'de '+esc(n):(c==='w'?'des blancs':'des noirs');};
-    if(!gameId)st='Joue en ligne sans compte : crée un défi et envoie le lien.';
+    if(!gameId)st='Clique sur Commencer pour jouer contre une autre personne, sans compte.';
     else if(!ON)st='Connexion à la partie <span class="code">'+esc(gameId)+'</span>…';
-    else if(!ON.w||!ON.b)st='En attente de ton adversaire : envoie-lui le lien.';
+    else if(!ON.w||!ON.b)st=role==='host'?'En attente d\'un adversaire…':'Connexion à la partie…';
     else if(G.spectator)st='Tu n\'es pas joueur de cette partie.';
     else st=(chk?'<b>Échec !</b> ':'')+(s.t===G.human?'<b>À toi de jouer</b> ('+(s.t==='w'?'blancs':'noirs')+').':'Au tour '+nm(s.t)+'…')+(conn?'':' <span class="code">· adversaire déconnecté</span>');
   }
@@ -494,17 +495,93 @@ function saveOn(){if(ON)store('echecs-p2p-'+ON.id,JSON.stringify({ON,role,at:Dat
 function loadOn(id){try{const x=JSON.parse(store('echecs-p2p-'+id)||'null');return x&&x.ON&&x.ON.id===id?x:null;}catch(err){return null;}}
 function myGames(){
   const out=[];
-  try{for(let i=0;i<localStorage.length;i++){const k=localStorage.key(i);if(k&&k.startsWith('echecs-p2p-')){const x=loadOn(k.slice(11));if(x&&Date.now()-x.at<14*864e5)out.push(x);}}}catch(err){}
+  try{for(let i=0;i<localStorage.length;i++){const k=localStorage.key(i);if(k&&k.startsWith('echecs-p2p-')){const x=loadOn(k.slice(11));if(x&&x.ON.w&&x.ON.b&&Date.now()-x.at<14*864e5)out.push(x);}}}catch(err){}
   return out.sort((a,b)=>b.at-a.at).slice(0,8);
 }
 
+const SLOT='echecs-fr-v1-salle-',NSLOT=5;
+let slotPeer=null,slotTaken=false,probePeer=null,probeT=0,waiting=[],probeConns=[],accepting=false;
+function takeSlot(n){
+  n=n||1;if(n>NSLOT||!peerOK())return;
+  releaseSlot();slotTaken=false;
+  const p=new Peer(SLOT+n);slotPeer=p;
+  p.on('error',e=>{if(e.type==='unavailable-id'&&slotPeer===p){try{p.destroy();}catch(err){}slotPeer=null;takeSlot(n+1);}});
+  p.on('disconnected',()=>{try{if(!p.destroyed)p.reconnect();}catch(err){}});
+  p.on('connection',c=>{c.on('data',d=>{
+    if(!d||typeof d!=='object'||slotPeer!==p)return;
+    if(d.t==='probe'){if(ON&&!(ON.w&&ON.b)&&!slotTaken)c.send({t:'info',name:myName,game:gameId});}
+    else if(d.t==='accept'){
+      if(slotTaken||!ON||(ON.w&&ON.b)){c.send({t:'taken'});return;}
+      slotTaken=true;c.send({t:'go',game:gameId});setTimeout(()=>{if(slotPeer===p)releaseSlot();},2000);
+    }
+  });});
+}
+function releaseSlot(){try{if(slotPeer)slotPeer.destroy();}catch(err){}slotPeer=null;}
+function startProbe(){
+  if(probePeer||!peerOK())return;
+  probePeer=new Peer();
+  probePeer.on('open',probeRound);
+  probePeer.on('error',()=>{});
+  probePeer.on('disconnected',()=>{try{if(probePeer&&!probePeer.destroyed)probePeer.reconnect();}catch(err){}});
+  clearInterval(probeT);probeT=setInterval(probeRound,7000);
+}
+function stopProbe(){
+  clearInterval(probeT);
+  for(const c of probeConns){try{c.close();}catch(err){}}
+  probeConns=[];waiting=[];
+  try{if(probePeer)probePeer.destroy();}catch(err){}
+  probePeer=null;
+}
+function probeRound(){
+  if(!probePeer||probePeer.destroyed||!probePeer.open||accepting)return;
+  const found=[],old=probeConns;probeConns=[];
+  for(let n=1;n<=NSLOT;n++){
+    if(slotPeer&&slotPeer.id===SLOT+n)continue;
+    const c=probePeer.connect(SLOT+n,{reliable:true});probeConns.push(c);
+    c.on('open',()=>{try{c.send({t:'probe'});}catch(err){}});
+    c.on('data',d=>{
+      if(!d||typeof d!=='object')return;
+      if(d.t==='info'&&validId(d.game)&&d.game!==gameId&&!found.some(x=>x.game===d.game))found.push({n,name:clean(d.name),game:d.game,conn:c});
+      else if(d.t==='go'&&validId(d.game)){accepting=false;stopProbe();openGame(d.game);}
+      else if(d.t==='taken'){accepting=false;netErr='Quelqu\'un a été plus rapide. Choisis un autre joueur ou clique sur Commencer.';renderOnline();}
+    });
+  }
+  setTimeout(()=>{
+    for(const c of old){if(!probeConns.includes(c)){try{c.close();}catch(err){}}}
+    if(accepting)return;
+    waiting=found.sort((a,b)=>a.n-b.n);
+    // Deux joueurs attendent en même temps : celui dont le code est le plus grand rejoint l'autre.
+    if(role==='host'&&ON&&!(ON.w&&ON.b)&&!ON.moves.length){
+      const other=waiting.find(x=>x.game<gameId);
+      if(other){const keep=other;cancelWaiting(true);acceptGame(keep);return;}
+    }
+    if(!gameId||(role==='host'&&ON&&!(ON.w&&ON.b)))renderOnline();
+  },3000);
+}
+function acceptGame(x){
+  if(!x||!x.conn||!x.conn.open){netErr='Ce joueur n\'est plus disponible.';renderOnline();return;}
+  accepting=true;netErr='Connexion à la partie…';renderOnline();
+  try{x.conn.send({t:'accept',name:myName});}catch(err){accepting=false;}
+  setTimeout(()=>{if(accepting){accepting=false;netErr='Pas de réponse de ce joueur. Réessaie.';renderOnline();}},8000);
+}
+function cancelWaiting(silent){
+  const id=gameId;
+  leaveGame();
+  if(id)store('echecs-p2p-'+id,null);
+  if(!silent)enterLobby();
+}
+function commencer(){
+  netErr='';
+  if(waiting.length){acceptGame(waiting[0]);return;}
+  wantColor='r';hostGame();takeSlot(1);
+}
 function enterLobby(){
   leaveGame();
   G=fresh('online','w',G?G.level:2);G.spectator=true;
-  $('note').style.display='none';render();
+  $('note').style.display='none';startProbe();render();
 }
 function leaveGame(){
-  clearTimeout(retryT);
+  clearTimeout(retryT);releaseSlot();
   try{if(conn)conn.close();}catch(err){}
   try{if(peer)peer.destroy();}catch(err){}
   peer=null;conn=null;ON=null;gameId=null;role=null;netErr='';confirmResign=false;copied=false;
@@ -518,7 +595,7 @@ function openGame(id){
   if(location.hash!=='#p-'+id)history.replaceState(null,'','#p-'+id);
   G=fresh('online','w',G?G.level:2);G.spectator=true;$('note').style.display='none';
   if(!peerOK()){netErr=NOLIB;render();return;}
-  if(saved&&saved.role==='host'){ON=saved.ON;role='host';startHost();}
+  if(saved&&saved.role==='host'){ON=saved.ON;role='host';startHost();if(!(ON.w&&ON.b)){takeSlot(1);startProbe();}}
   else{ON=saved?saved.ON:null;role='guest';startGuest();}
   if(ON)syncOnline();else render();
 }
@@ -588,7 +665,7 @@ function onData(c,d){
     }
     if(ON.w===pid)ON.wn=nm||ON.wn;else ON.bn=nm||ON.bn;
     if(conn&&conn!==c){try{conn.close();}catch(err){}}
-    conn=c;netErr='';saveOn();sendState();syncOnline();return;
+    conn=c;netErr='';releaseSlot();saveOn();sendState();syncOnline();return;
   }
   if(d.t==='full'){
     netErr=d.self?'Tu as créé cette partie dans un autre onglet : continue là-bas.':'Cette partie a déjà deux joueurs.';
@@ -618,6 +695,7 @@ function onData(c,d){
 }
 function syncOnline(){
   const firstOpen=G.mode!=='online'||G.gid!==gameId;
+  if(ON.w&&ON.b)stopProbe();
   const r=replay(ON.moves);
   const mine=ON.w===ME?'w':ON.b===ME?'b':null;
   G={mode:'online',gid:gameId,human:mine||'w',spectator:!mine,level:G.level,flip:firstOpen?mine==='b':G.flip,hist:r.hist,sans:r.sans,lasts:r.lasts};
@@ -648,34 +726,34 @@ function renderOnline(){
   if(!peerOK()){box.innerHTML='<p class="msg"><b>'+NOLIB+'</b></p>';return;}
   const err=netErr?'<p class="msg"><b>'+esc(netErr)+'</b></p>':'';
   let h='';
-  if(gameId){
+  if(gameId&&role==='host'&&ON&&!(ON.w&&ON.b)){
+    h+='<p class="wait"><span class="dot"></span><b>En attente d\'un adversaire…</b></p>';
+    h+='<p class="msg">Toute personne qui ouvre cette page voit ta partie et peut l\'accepter. Tu peux aussi lui envoyer le lien :</p>';
+    h+='<input class="inp" id="oLink" readonly value="'+esc(link())+'">';
+    h+='<div class="btns" style="grid-template-columns:repeat('+(navigator.share?3:2)+',minmax(0,1fr))"><button class="btn" id="oCopy">'+(copied?'Copié':'Copier le lien')+'</button>'+(navigator.share?'<button class="btn" id="oShare">Partager…</button>':'')+'<button class="btn" id="oCancel">Annuler</button></div>'+err;
+  }else if(gameId){
     const full=ON&&ON.w&&ON.b,over=ON&&outcome().over;
-    h+='<p class="msg">Partie <span class="code">'+esc(gameId)+'</span>'+(full?' · '+esc(ON.wn||'Blancs')+' contre '+esc(ON.bn||'Noirs'):'')+'</p>';
-    if(role==='host'&&ON&&!full){
-      h+='<div><h2>Envoie ce lien à ton adversaire</h2><input class="inp" id="oLink" readonly value="'+esc(link())+'"></div>';
-      h+='<div class="btns" style="grid-template-columns:repeat('+(navigator.share?2:1)+',minmax(0,1fr))"><button class="btn main" id="oCopy">'+(copied?'Lien copié':'Copier le lien')+'</button>'+(navigator.share?'<button class="btn" id="oShare">Partager…</button>':'')+'</div>';
-      h+='<p class="msg">Garde cette page ouverte : la partie commence dès qu\'il ouvre le lien. Pas besoin de compte.</p>';
-    }else if(full){
-      h+='<p class="msg">'+(conn?'Adversaire connecté.':'Adversaire déconnecté pour l\'instant.')+'</p>';
-    }
-    h+=err;
+    h+='<p class="msg">'+(full?esc(ON.wn||'Blancs')+' contre '+esc(ON.bn||'Noirs')+' · ':'')+(full?(conn?'adversaire connecté':'adversaire déconnecté pour l\'instant'):'')+'</p>'+err;
     const btns=[];
     if(ON&&!G.spectator&&full&&!over)btns.push('<button class="btn" id="oResign">'+(confirmResign?'Confirmer l\'abandon':'Abandonner')+'</button>');
-    btns.push('<button class="btn" id="oBack">Retour au salon</button>');
+    btns.push('<button class="btn'+(over||!ON?' main':'')+'" id="oBack">'+(over?'Nouvelle partie':'Quitter')+'</button>');
     h+='<div class="btns" style="grid-template-columns:repeat('+btns.length+',minmax(0,1fr))">'+btns.join('')+'</div>';
   }else{
     const mine=myGames();
-    h+='<div><h2>Ton pseudo</h2><input class="inp" id="oName" maxlength="24" autocomplete="nickname" placeholder="Par exemple : Manu" value="'+esc(myName)+'"></div>';
-    h+='<div><h2>Ta couleur</h2><div class="seg" id="oCol">'+[['w','Blancs'],['b','Noirs'],['r','Au hasard']].map(([v,t])=>'<button data-v="'+v+'" aria-pressed="'+(wantColor===v)+'">'+t+'</button>').join('')+'</div></div>';
-    h+='<button class="btn main" id="oCreate">Créer un défi et obtenir le lien</button>'+err;
-    h+='<p class="msg">Tu as reçu un lien ? Ouvre-le simplement : la partie se lance toute seule.</p>';
-    if(mine.length)h+='<div><h2>Mes parties</h2><ul class="lst">'+mine.map(x=>'<li><span>'+esc(x.ON.wn||(x.ON.w?'Anonyme':'…'))+' contre '+esc(x.ON.bn||(x.ON.b?'Anonyme':'…'))+'</span><button class="btn" data-open="'+esc(x.ON.id)+'">Reprendre</button></li>').join('')+'</ul></div>';
+    h+='<div><h2>Ton pseudo (facultatif)</h2><input class="inp" id="oName" maxlength="24" autocomplete="nickname" placeholder="Par exemple : Manu" value="'+esc(myName)+'"></div>';
+    h+='<button class="btn main big" id="oStart"'+(accepting?' disabled':'')+'>Commencer</button>'+err;
+    h+='<div><h2>Joueurs qui attendent</h2>'+(waiting.length?'<ul class="lst">'+waiting.map((x,k)=>'<li><span>'+esc(x.name||'Un joueur')+' attend un adversaire</span><button class="btn main" data-acc="'+k+'"'+(accepting?' disabled':'')+'>Accepter</button></li>').join('')+'</ul>':'<p class="msg">Personne n\'attend pour l\'instant. Clique sur Commencer : ta partie apparaîtra ici chez les autres visiteurs.</p>')+'</div>';
+    if(mine.length)h+='<div><h2>Mes parties</h2><ul class="lst">'+mine.map(x=>'<li><span>'+esc(x.ON.wn||'Anonyme')+' contre '+esc(x.ON.bn||'Anonyme')+'</span><button class="btn" data-open="'+esc(x.ON.id)+'">Reprendre</button></li>').join('')+'</ul></div>';
   }
+  const f=document.activeElement&&document.activeElement.id==='oName'?[document.activeElement.selectionStart,document.activeElement.selectionEnd]:null;
   box.innerHTML=h;
+  if(f){const i=$('oName');if(i){i.focus();try{i.setSelectionRange(f[0],f[1]);}catch(err){}}}
 }
 $('onBox').addEventListener('click',e=>{
   const b=e.target.closest('button');if(!b)return;
-  if(b.id==='oCreate'){hostGame();return;}
+  if(b.id==='oStart'){commencer();return;}
+  if(b.id==='oCancel'){cancelWaiting();return;}
+  if(b.dataset.acc){acceptGame(waiting[+b.dataset.acc]);return;}
   if(b.id==='oCopy'){copyLink();return;}
   if(b.id==='oShare'){shareLink();return;}
   if(b.id==='oBack'){enterLobby();return;}
@@ -690,11 +768,9 @@ window.addEventListener('hashchange',()=>{
 });
 
 function start(){
-  const g=loadLocal();
-  if(g){G=g;$('note').style.display='none';}
-  else{G=fresh('ai','w',2);for(const t of['e4','e5','Nf3','Nc6','Bc4','Bc5'])playSan(t);}
+  G=fresh('online','w',2);G.spectator=true;
   const linked=location.hash.startsWith('#p-')?location.hash.slice(3):'';
-  if(validId(linked))openGame(linked);else{render();maybeAi();}
+  if(validId(linked))openGame(linked);else enterLobby();
 }
 start();
 }
