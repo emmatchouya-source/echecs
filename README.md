@@ -1,11 +1,13 @@
 # Échecs en ligne
 
-Jeu d'échecs en ligne, gratuit, sans compte et sans installation : l'échiquier et un bouton **Commencer**.
+Jeu d'échecs en ligne, gratuit, sans compte et sans installation.
 
 **Jouer : https://emmatchouya-source.github.io/echecs/**
 
-- Clique sur **Commencer**. Si quelqu'un attend déjà, la partie démarre avec lui ; sinon tu attends, et la prochaine personne qui ouvre la page et clique sur Commencer te rejoint.
-- Ton nom est sous l'échiquier et se modifie à tout moment, même pendant la partie.
-- Si tu quittes la page, la partie reprend exactement où elle en était à ton retour. Seules la partie en cours et les deux précédentes sont gardées.
+- Une seule salle partagée par tous les visiteurs de la page.
+- **Commencer** : ta proposition de partie s'affiche chez tout le monde. **Le premier qui clique sur « Accepter le défi » joue.**
+- Pendant une partie, les autres **la regardent en direct** et peuvent **rejoindre la file d'attente** en entrant leur nom.
+- À la fin d'une partie, le gagnant affronte le premier de la file (sur une nulle, les deux premiers de la file jouent).
+- Quitter la page ne perd rien : la partie est gardée et reprend à ton retour. Un joueur qui ne joue pas pendant 10 minutes perd au temps.
 
-Les coups passent directement d'un navigateur à l'autre (WebRTC via [PeerJS](https://peerjs.com)) ; aucune partie n'est stockée sur un serveur. Toutes les règles sont gérées : roque, prise en passant, promotion, échec et mat, pat, nulle par 50 coups, triple répétition et matériel insuffisant.
+Fonctionnement : l'état de la salle passe par un broker MQTT public (`broker.emqx.io`, en WebSocket sécurisé) et y reste mémorisé ; chaque navigateur vérifie tous les coups avec les règles des échecs (roque, prise en passant, promotion, mat, pat, nulles).

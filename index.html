@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Jeu d'échecs</title>
-<meta name="description" content="Jeu d'échecs en ligne gratuit, sans compte : clique sur Commencer, un autre visiteur accepte ta partie et vous jouez.">
+<meta name="description" content="Jeu d'échecs en ligne gratuit, sans compte : une proposition de partie visible par tous les visiteurs, le premier qui accepte joue, les autres rejoignent la file d'attente et regardent la partie en direct.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,600&family=Work+Sans:wght@400;500;600&family=Noto+Sans+Symbols+2&display=swap">
 <style>
@@ -94,6 +94,9 @@ h1{font:600 clamp(32px,4vw,44px)/1.05 Fraunces,Georgia,serif;letter-spacing:-.02
 .solo .player{min-height:36px}
 .pc.mv{animation:souffle 2.4s cubic-bezier(.45,0,.55,1) infinite;will-change:opacity}
 @keyframes souffle{0%,100%{opacity:1}50%{opacity:.42}}
+#onBox{display:grid;gap:10px}
+.q h2{font:600 14px "Work Sans",sans-serif;color:var(--mute);margin:6px 0}
+.q ol{counter-reset:none}
 .btn.big{width:100%}
 .solo .msg{text-align:center;margin-top:8px}
 .btn.big{min-height:56px;font-size:18px}
@@ -106,7 +109,7 @@ h1{font:600 clamp(32px,4vw,44px)/1.05 Fraunces,Georgia,serif;letter-spacing:-.02
 @media(max-width:600px){.wrap{padding-top:14px}.status{margin-bottom:10px}.moves{max-height:200px}}
 @media(prefers-reduced-motion:no-preference){.sq .pc{transition:transform .12s}.sq.sel .pc{transform:translateY(-3%) scale(1.04)}}
 </style>
-<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script src="https://unpkg.com/mqtt@5.10.1/dist/mqtt.min.js"></script>
 </head>
 <body>
 <main class="solo">
@@ -294,7 +297,8 @@ function cur(){return G.hist[G.hist.length-1];}
 function key(s){return s.b.map(p=>p||'.').join('')+s.t+s.cr+s.ep;}
 
 function outcome(){
-  if(G.mode==='online'&&ON&&ON.resign)return {over:true,text:(ON.resign==='w'?'Les blancs abandonnent':'Les noirs abandonnent'),res:ON.resign==='w'?'0-1':'1-0'};
+  if(G.mode==='online')return ON?endInfo(ON):{over:false};
+  if(false)return {over:true,text:(ON.resign==='w'?'Les blancs abandonnent':'Les noirs abandonnent'),res:ON.resign==='w'?'0-1':'1-0'};
   const s=cur(),L=E.legal(s);
   if(!L.length)return E.inCheck(s)?{over:true,text:'Échec et mat : '+(s.t==='w'?'les noirs gagnent':'les blancs gagnent'),res:s.t==='w'?'0-1':'1-0'}:{over:true,text:'Pat : partie nulle',res:'½-½'};
   if(s.hm>=100)return {over:true,text:'Nulle : 50 coups sans prise ni pion',res:'½-½'};
@@ -409,14 +413,16 @@ function render(){
   }
 
   let st;
-  if(oc.over)st='<b>'+oc.text+'.</b>'+(G.mode==='online'&&ON&&!G.spectator?' Clique sur Commencer pour rejouer.':'');
+  if(oc.over)st='<b>'+oc.text+'.</b>'+(G.mode==='online'&&S?(S.queue.length?' Partie suivante dans quelques secondes.':S.offer?' '+esc(S.offer.name||'Un joueur')+' propose une nouvelle partie.':' Clique sur Commencer pour rejouer.'):'');
   else if(thinking)st="L'ordinateur réfléchit…";
   else if(G.mode==='online'){
-    if(!gameId)st=waiting.length?'Un joueur attend : clique sur Commencer pour jouer contre lui.':'Clique sur Commencer pour jouer contre une autre personne.';
-    else if(!ON)st='Connexion à la partie…';
-    else if(!ON.w||!ON.b)st=role==='host'?'En attente d\'un adversaire…':'Connexion à la partie…';
-    else if(G.spectator)st='Tu n\'es pas joueur de cette partie.';
-    else st=(chk?'<b>Échec !</b> ':'')+(s.t===G.human?'<b>À toi de jouer</b>':'Au tour de ton adversaire')+' · tu as les '+(G.human==='w'?'blancs':'noirs')+(conn?'':' · <span class="code">adversaire absent, la partie reprendra à son retour</span>');
+    const nm=c=>esc((c==='w'?ON&&ON.wn:ON&&ON.bn)||(c==='w'?'Blancs':'Noirs'));
+    if(!gotState)st='Connexion à la salle…';
+    else if(ON&&!G.spectator)st=(chk?'<b>Échec !</b> ':'')+(s.t===G.human?'<b>À toi de jouer</b>':'Au tour de '+nm(s.t))+' · tu as les '+(G.human==='w'?'blancs':'noirs');
+    else if(ON)st='Partie en cours : <b>'+nm('w')+'</b> contre <b>'+nm('b')+'</b>'+(chk?' · échec !':'')+' · au tour de '+nm(s.t);
+    else if(S&&S.offer)st=S.offer.id===ME?'En attente d\'un adversaire…':'<b>'+esc(S.offer.name||'Un joueur')+'</b> propose une partie.';
+    else st='Clique sur Commencer : ta proposition s\'affiche chez tous les visiteurs.';
+    if(gotState&&!conn)st+=' · <span class="code">reconnexion…</span>';
   }
   else{
     const who=G.mode==='ai'?(s.t===G.human?'À vous de jouer':"À l'ordinateur de jouer"):(s.t==='w'?'Aux blancs de jouer':'Aux noirs de jouer');
@@ -474,19 +480,23 @@ function loadLocal(){
   return null;
 }
 
-/* ---------- Parties en ligne sans compte : connexion directe entre navigateurs (PeerJS) ---------- */
+/* ---------- Salle partagée en temps réel : un canal MQTT public (sans compte), état gardé par le broker ---------- */
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 function rid(n){const a='abcdefghjkmnpqrstuvwxyz23456789',r=crypto.getRandomValues(new Uint8Array(n));let s='';for(const x of r)s+=a[x%a.length];return s;}
 function store(k,v){try{if(v===undefined)return localStorage.getItem(k);if(v===null)localStorage.removeItem(k);else localStorage.setItem(k,v);}catch(err){}return null;}
-const ME=store('echecs-joueur')||(()=>{const v=rid(14);store('echecs-joueur',v);return v;})();
+const QS=new URLSearchParams(location.search),TEST=(QS.get('salle')||'').replace(/[^a-z0-9]/g,'').slice(0,12);
+const ME=(TEST&&/^[a-z0-9]{4,14}$/.test(QS.get('moi')||'')?QS.get('moi'):null)||store('echecs-joueur')||(()=>{const v=rid(14);store('echecs-joueur',v);return v;})();
 let myName=store('echecs-pseudo')||'';
-const PREFIX='echecs-fr-v1-';
-let peer=null,conn=null,ON=null,gameId=null,role=null,netErr='',wantColor='w',retryT=0,confirmResign=false,copied=false;
-const peerOK=()=>typeof Peer!=='undefined';
 const clean=s=>String(s||'').replace(/\s+/g,' ').trim().slice(0,24);
 const validId=id=>/^[a-z0-9]{4,12}$/.test(id||'');
-const link=()=>location.origin+location.pathname+'#p-'+gameId;
-const NOLIB='Le jeu en ligne n\'a pas pu se charger. Vérifie la connexion internet puis recharge la page.';
+const TOPIC='emmatchouya-echecs/v2/salle'+(TEST?'-test-'+TEST:'');
+const BROKER='wss://broker.emqx.io:8084/mqtt';
+const OFFER_TTL=120e3,OFFER_REFRESH=45e3,MOVE_TTL=10*60e3,NEXT_DELAY=6e3;
+const NOLIB='Le jeu n\'a pas pu se charger. Vérifie la connexion internet puis recharge la page.';
+let client=null,conn=false,S=null,gotState=false,ON=null,gameId=null,netErr='',confirmResign=false,pend=null,nameT=0;
+const libOK=()=>typeof mqtt!=='undefined';
+const now=()=>Date.now();
+const clone=x=>JSON.parse(JSON.stringify(x));
 
 function replay(moves){
   let s=E.initial();const out={ok:true,hist:[s],sans:[],lasts:[]};
@@ -497,287 +507,198 @@ function replay(moves){
   }
   return out;
 }
-function saveOn(){
-  if(!ON)return;
-  store('echecs-p2p-'+ON.id,JSON.stringify({ON,role,at:Date.now()}));
-  store('echecs-courante',ON.id);
-  prune();
+const keyOf=s=>s.b.map(p=>p||'.').join('')+s.t+s.cr+s.ep;
+function endInfo(g){
+  if(!g)return {over:false};
+  if(g.resign){const who=g.resign==='w'?'blancs':'noirs';return {over:true,text:g.tout?'Temps dépassé pour les '+who:'Les '+who+' abandonnent',res:g.resign==='w'?'0-1':'1-0'};}
+  const r=replay(g.moves),s=r.hist[r.hist.length-1],L=E.legal(s);
+  if(!L.length)return E.inCheck(s)?{over:true,text:'Échec et mat : '+(s.t==='w'?'les noirs gagnent':'les blancs gagnent'),res:s.t==='w'?'0-1':'1-0'}:{over:true,text:'Pat : partie nulle',res:'½-½'};
+  if(s.hm>=100)return {over:true,text:'Nulle : 50 coups sans prise ni pion',res:'½-½'};
+  const k=keyOf(s);if(r.hist.filter(h=>keyOf(h)===k).length>=3)return {over:true,text:'Nulle par triple répétition',res:'½-½'};
+  const rest=s.b.filter(p=>p&&p.toLowerCase()!=='k');
+  if(!rest.length||(rest.length===1&&'nb'.includes(rest[0].toLowerCase())))return {over:true,text:'Nulle : matériel insuffisant',res:'½-½'};
+  return {over:false};
 }
-function prune(){ // la partie en cours + deux anciennes au maximum
-  const keep=store('echecs-courante'),all=[];
-  try{for(let i=0;i<localStorage.length;i++){const k=localStorage.key(i);if(k&&k.startsWith('echecs-p2p-')){const x=loadOn(k.slice(11));all.push({k,at:x?x.at:0,id:k.slice(11)});}}}catch(err){}
-  all.filter(x=>x.id!==keep).sort((a,b)=>b.at-a.at).slice(2).forEach(x=>store(x.k,null));
-}
-function loadOn(id){try{const x=JSON.parse(store('echecs-p2p-'+id)||'null');return x&&x.ON&&x.ON.id===id?x:null;}catch(err){return null;}}
-function myGames(){
-  const out=[];
-  try{for(let i=0;i<localStorage.length;i++){const k=localStorage.key(i);if(k&&k.startsWith('echecs-p2p-')){const x=loadOn(k.slice(11));if(x&&x.ON.w&&x.ON.b&&Date.now()-x.at<14*864e5)out.push(x);}}}catch(err){}
-  return out.sort((a,b)=>b.at-a.at).slice(0,8);
+const toMove=g=>{const r=replay(g.moves);return r.hist[r.hist.length-1].t;};
+const colorOf=(g,id)=>g?(g.w===id?'w':g.b===id?'b':null):null;
+const active=s=>!!(s&&s.game&&!endInfo(s.game).over);
+function empty(){return {v:0,game:null,offer:null,queue:[]};}
+
+/* Tout ce qui arrive du réseau est vérifié : coups rejoués avec les règles, textes nettoyés. */
+function sane(x){
+  if(!x||typeof x!=='object')return null;
+  const str=v=>typeof v==='string'&&v.length<=40?v:null,num=v=>typeof v==='number'&&isFinite(v)?v:0;
+  const o={v:num(x.v),game:null,offer:null,queue:[]};
+  const g=x.game;
+  if(g&&typeof g==='object'&&validId(g.id)&&Array.isArray(g.moves)&&g.moves.length<=1200&&str(g.w)&&str(g.b)){
+    const moves=g.moves.map(String);
+    if(replay(moves).ok)o.game={id:g.id,w:g.w,b:g.b,wn:clean(g.wn),bn:clean(g.bn),moves,resign:g.resign==='w'||g.resign==='b'?g.resign:null,tout:!!g.tout,last:num(g.last),end:num(g.end)};
+  }
+  if(x.offer&&typeof x.offer==='object'&&str(x.offer.id))o.offer={id:x.offer.id,name:clean(x.offer.name),at:num(x.offer.at)};
+  if(Array.isArray(x.queue)){const seen=new Set();for(const q of x.queue.slice(0,60)){if(q&&str(q.id)&&!seen.has(q.id)){seen.add(q.id);o.queue.push({id:q.id,name:clean(q.name)});}}}
+  return o;
 }
 
-const SLOT='echecs-fr-v1-salle-',NSLOT=5;
-let slotPeer=null,slotTaken=false,probePeer=null,probeT=0,waiting=[],probeConns=[],accepting=false;
-function takeSlot(n){
-  n=n||1;if(n>NSLOT||!peerOK())return;
-  releaseSlot();slotTaken=false;
-  const p=new Peer(SLOT+n);slotPeer=p;
-  p.on('error',e=>{if(e.type==='unavailable-id'&&slotPeer===p){try{p.destroy();}catch(err){}slotPeer=null;takeSlot(n+1);}});
-  p.on('disconnected',()=>{try{if(!p.destroyed)p.reconnect();}catch(err){}});
-  p.on('connection',c=>{c.on('data',d=>{
-    if(!d||typeof d!=='object'||slotPeer!==p)return;
-    if(d.t==='probe'){if(ON&&!(ON.w&&ON.b)&&!slotTaken)c.send({t:'info',name:myName,game:gameId});}
-    else if(d.t==='accept'){
-      if(slotTaken||!ON||(ON.w&&ON.b)){c.send({t:'taken'});return;}
-      slotTaken=true;c.send({t:'go',game:gameId});setTimeout(()=>{if(slotPeer===p)releaseSlot();},2000);
-    }
-  });});
+function connect(){
+  if(!libOK()){netErr=NOLIB;render();return;}
+  client=mqtt.connect(BROKER,{clientId:'ech_'+ME.slice(0,8)+'_'+rid(6),clean:true,reconnectPeriod:3000,connectTimeout:10000,keepalive:30});
+  client.on('connect',()=>{conn=true;netErr='';client.subscribe(TOPIC,{qos:1});setTimeout(()=>{if(conn&&!gotState){S=empty();gotState=true;onState();}},5000);render();});
+  client.on('message',(t,buf)=>{
+    if(t!==TOPIC)return;
+    let x;try{x=JSON.parse(new TextDecoder().decode(buf));}catch(err){return;}
+    const n=sane(x);if(!n)return;
+    S=n;gotState=true;onState();
+  });
+  client.on('offline',()=>{conn=false;render();});
+  client.on('close',()=>{conn=false;render();});
+  client.on('error',()=>{});
 }
-function releaseSlot(){try{if(slotPeer)slotPeer.destroy();}catch(err){}slotPeer=null;}
-function startProbe(){
-  if(probePeer||!peerOK())return;
-  probePeer=new Peer();
-  probePeer.on('open',probeRound);
-  probePeer.on('error',()=>{});
-  probePeer.on('disconnected',()=>{try{if(probePeer&&!probePeer.destroyed)probePeer.reconnect();}catch(err){}});
-  clearInterval(probeT);probeT=setInterval(probeRound,7000);
+function publish(n){
+  if(!client||!conn)return false;
+  n.v=(S?S.v:0)+1;
+  client.publish(TOPIC,JSON.stringify(n),{qos:1,retain:true});
+  S=n;onState();
+  return true;
 }
-function stopProbe(){
-  clearInterval(probeT);
-  for(const c of probeConns){try{c.close();}catch(err){}}
-  probeConns=[];waiting=[];
-  try{if(probePeer)probePeer.destroy();}catch(err){}
-  probePeer=null;
+/* Une action : appliquée sur le dernier état connu, publiée, puis vérifiée ; si un autre message l'a écrasée, on la refait. */
+function act(fn,check){
+  if(!S||!conn){netErr='Pas encore connecté à la salle, réessaie dans un instant.';render();return;}
+  const n=fn(clone(S));if(!n)return;
+  publish(n);pend={fn,check,tries:0,t:now()};
 }
-function probeRound(){
-  if(!probePeer||probePeer.destroyed||!probePeer.open||accepting)return;
-  const found=[],old=probeConns;probeConns=[];
-  for(let n=1;n<=NSLOT;n++){
-    if(slotPeer&&slotPeer.id===SLOT+n)continue;
-    const c=probePeer.connect(SLOT+n,{reliable:true});probeConns.push(c);
-    c.on('open',()=>{try{c.send({t:'probe'});}catch(err){}});
-    c.on('data',d=>{
-      if(!d||typeof d!=='object')return;
-      if(d.t==='info'&&validId(d.game)&&d.game!==gameId&&!found.some(x=>x.game===d.game))found.push({n,name:clean(d.name),game:d.game,conn:c});
-      else if(d.t==='go'&&validId(d.game)){accepting=false;stopProbe();openGame(d.game);}
-      else if(d.t==='taken'){accepting=false;netErr='Quelqu\'un a été plus rapide. Choisis un autre joueur ou clique sur Commencer.';renderOnline();}
-    });
-  }
-  setTimeout(()=>{
-    for(const c of old){if(!probeConns.includes(c)){try{c.close();}catch(err){}}}
-    if(accepting)return;
-    waiting=found.sort((a,b)=>a.n-b.n);
-    // Deux joueurs attendent en même temps : celui dont le code est le plus grand rejoint l'autre.
-    if(role==='host'&&ON&&!(ON.w&&ON.b)&&!ON.moves.length){
-      const other=waiting.find(x=>x.game<gameId);
-      if(other){const keep=other;cancelWaiting(true);acceptGame(keep);return;}
-    }
-    if(!gameId||(role==='host'&&ON&&!(ON.w&&ON.b)))render();
-  },3000);
+function checkPending(){
+  if(!pend||now()-pend.t<2500)return;
+  if(pend.check(S)){pend=null;return;}
+  if(++pend.tries>4){pend=null;netErr='L\'action n\'a pas pu être enregistrée. Réessaie.';render();return;}
+  const n=pend.fn(clone(S));pend.t=now();
+  if(n)publish(n);else pend=null;
 }
-function acceptGame(x){
-  if(!x||!x.conn||!x.conn.open){netErr='Ce joueur n\'est plus disponible.';renderOnline();return;}
-  accepting=true;netErr='Connexion à la partie…';renderOnline();
-  try{x.conn.send({t:'accept',name:myName});}catch(err){accepting=false;}
-  setTimeout(()=>{if(accepting){accepting=false;netErr='Pas de réponse de ce joueur. Réessaie.';renderOnline();}},8000);
-}
-function cancelWaiting(silent){
-  const id=gameId;
-  leaveGame();
-  if(id){store('echecs-p2p-'+id,null);if(store('echecs-courante')===id)store('echecs-courante',null);}
-  if(!silent)enterLobby();
+
+function newGame(a,an,b,bn,id,t){
+  const white=Math.random()<.5;
+  return {id:id||rid(6),w:white?a:b,b:white?b:a,wn:white?an:bn,bn:white?bn:an,moves:[],resign:null,tout:false,last:t||now(),end:0};
 }
 function commencer(){
-  netErr='';startProbe();
-  if(waiting.length){acceptGame(waiting[0]);return;}
-  wantColor='r';hostGame();takeSlot(1);
+  act(s=>{if(active(s)||(s.offer&&s.offer.id!==ME))return null;s.offer={id:ME,name:myName,at:now()};s.queue=s.queue.filter(q=>q.id!==ME);return s;},
+      s=>(s.offer&&s.offer.id===ME)||!!colorOf(active(s)&&s.game,ME));
 }
-function enterLobby(){
-  leaveGame();
-  G=fresh('online','w',G?G.level:2);G.spectator=true;
-  $('note').style.display='none';startProbe();render();
+function annuler(){act(s=>{if(!s.offer||s.offer.id!==ME)return null;s.offer=null;return s;},s=>!s.offer||s.offer.id!==ME);}
+function accepter(){
+  act(s=>{
+    if(!s.offer||s.offer.id===ME||active(s))return null;
+    const o=s.offer;s.game=newGame(o.id,o.name,ME,myName);s.offer=null;
+    s.queue=s.queue.filter(q=>q.id!==ME&&q.id!==o.id);return s;
+  },s=>!!colorOf(s.game,ME));
 }
-function leaveGame(){
-  clearTimeout(retryT);releaseSlot();
-  try{if(conn)conn.close();}catch(err){}
-  try{if(peer)peer.destroy();}catch(err){}
-  peer=null;conn=null;ON=null;gameId=null;role=null;netErr='';confirmResign=false;copied=false;
-  if(location.hash.startsWith('#p-'))history.replaceState(null,'',location.pathname+location.search);
+function rejoindreFile(){
+  act(s=>{if(s.queue.some(q=>q.id===ME)||colorOf(active(s)&&s.game,ME))return null;s.queue.push({id:ME,name:myName});return s;},s=>s.queue.some(q=>q.id===ME));
 }
-function openGame(id){
-  if(!validId(id))return;
-  leaveGame();
-  const saved=loadOn(id);
-  gameId=id;
-  if(location.hash!=='#p-'+id)history.replaceState(null,'','#p-'+id);
-  G=fresh('online','w',G?G.level:2);G.spectator=true;$('note').style.display='none';
-  if(!peerOK()){netErr=NOLIB;render();return;}
-  if(saved&&saved.role==='host'){ON=saved.ON;role='host';startHost();if(!(ON.w&&ON.b)){takeSlot(1);startProbe();}}
-  else{ON=saved?saved.ON:null;role='guest';startGuest();}
-  if(ON)syncOnline();else render();
-}
-function hostGame(){
-  if(!peerOK()){netErr=NOLIB;render();return;}
-  leaveGame();
-  const id=rid(6),col=wantColor==='r'?(Math.random()<.5?'w':'b'):wantColor;
-  ON={id,w:col==='w'?ME:null,b:col==='b'?ME:null,wn:col==='w'?myName:'',bn:col==='b'?myName:'',moves:[],resign:null};
-  role='host';gameId=id;history.replaceState(null,'','#p-'+id);
-  saveOn();startHost();syncOnline();
-}
-function startHost(){
-  netErr='Ouverture de la partie…';
-  peer=new Peer(PREFIX+gameId);
-  peer.on('open',()=>{netErr='';render();});
-  peer.on('connection',c=>{
-    c.on('data',d=>onData(c,d));
-    c.on('close',()=>{if(conn===c){conn=null;render();}});
-  });
-  peer.on('disconnected',()=>{try{if(!peer.destroyed)peer.reconnect();}catch(err){}});
-  peer.on('error',e=>{
-    if(e.type==='unavailable-id'){
-      netErr='Reprise de la partie… (quelques secondes)';
-      try{peer.destroy();}catch(err){}
-      clearTimeout(retryT);retryT=setTimeout(()=>{if(role==='host')startHost();},6000);
-    }else if(e.type!=='peer-unavailable'){
-      netErr='Connexion au service de mise en relation difficile. Nouvel essai…';
-    }
-    render();
-  });
-}
-function startGuest(){
-  netErr='Connexion à la partie…';
-  peer=new Peer();
-  peer.on('open',connectGuest);
-  peer.on('disconnected',()=>{try{if(!peer.destroyed)peer.reconnect();}catch(err){}});
-  peer.on('error',e=>{
-    if(e.type==='peer-unavailable')netErr=ON?'Ton adversaire n\'a pas la page ouverte. Nouvel essai…':'Partie introuvable : la personne qui a créé le défi doit garder la page ouverte. Nouvel essai…';
-    else netErr='Connexion difficile. Nouvel essai…';
-    clearTimeout(retryT);retryT=setTimeout(()=>{if(role==='guest'&&!conn&&peer&&!peer.destroyed)connectGuest();},5000);
-    render();
-  });
-}
-function connectGuest(){
-  if(!peer||peer.destroyed||role!=='guest')return;
-  const c=peer.connect(PREFIX+gameId,{reliable:true});
-  c.on('open',()=>{conn=c;netErr='';c.send({t:'hello',id:ME,name:myName});render();});
-  c.on('data',d=>onData(c,d));
-  c.on('close',()=>{if(conn===c){conn=null;netErr='Ton adversaire s\'est déconnecté. Reconnexion…';render();clearTimeout(retryT);retryT=setTimeout(connectGuest,4000);}});
-}
-function sendState(){try{if(conn&&conn.open)conn.send({t:'state',state:ON});}catch(err){}}
-
-function cleanState(x){
-  if(!x||typeof x!=='object'||!Array.isArray(x.moves)||x.moves.length>1200)return null;
-  const s=v=>typeof v==='string'&&v.length<=40?v:null;
-  return {id:gameId,w:s(x.w),b:s(x.b),wn:clean(x.wn),bn:clean(x.bn),moves:x.moves.map(String),resign:x.resign==='w'||x.resign==='b'?x.resign:null};
-}
-function onData(c,d){
-  if(!d||typeof d!=='object')return;
-  if(d.t==='hello'&&role==='host'){
-    const pid=typeof d.id==='string'?d.id.slice(0,40):'',nm=clean(d.name);
-    if(!pid)return;
-    if(pid===ME){c.send({t:'full',self:true});return;}
-    if(ON.w!==pid&&ON.b!==pid){
-      if(!ON.w)ON.w=pid;else if(!ON.b)ON.b=pid;
-      else{c.send({t:'full'});setTimeout(()=>{try{c.close();}catch(err){}},300);return;}
-    }
-    if(ON.w===pid)ON.wn=nm||ON.wn;else ON.bn=nm||ON.bn;
-    if(conn&&conn!==c){try{conn.close();}catch(err){}}
-    conn=c;netErr='';releaseSlot();saveOn();sendState();syncOnline();return;
-  }
-  if(d.t==='full'){
-    netErr=d.self?'Tu as créé cette partie dans un autre onglet : continue là-bas.':'Cette partie a déjà deux joueurs.';
-    role=null;clearTimeout(retryT);try{peer.destroy();}catch(err){}render();return;
-  }
-  if(d.t==='state'){
-    const n=cleanState(d.state);if(!n)return;
-    const r=replay(n.moves);if(!r.ok)return;
-    if(!ON){ // première synchro de l'invité
-      if(n.w!==ME&&n.b!==ME)return;
-      ON=n;saveOn();syncOnline();return;
-    }
-    const mine=ON.w===ME?'w':ON.b===ME?'b':null,theirs=mine==='w'?'b':'w';
-    if(!mine)return;
-    const pre=ON.moves.every((m,i)=>n.moves[i]===m);
-    if(!pre){ // l'autre est en retard sur nous : on lui renvoie notre état
-      if(n.moves.every((m,i)=>ON.moves[i]===m))sendState();
-      return;
-    }
-    for(let i=ON.moves.length;i<n.moves.length;i++)if(r.hist[i].t!==theirs)return; // seul l'adversaire ajoute ses coups
-    if(n.resign&&n.resign!==theirs&&n.resign!==ON.resign)return;
-    ON.moves=n.moves;ON.resign=ON.resign||n.resign;
-    if(theirs==='w')ON.wn=n.wn||ON.wn;else ON.bn=n.bn||ON.bn;
-    if(role==='guest'){ON.w=ON.w||n.w;ON.b=ON.b||n.b;}
-    saveOn();syncOnline();
-  }
-}
-function syncOnline(){
-  const firstOpen=G.mode!=='online'||G.gid!==gameId;
-  if(ON.w&&ON.b)stopProbe();
-  const r=replay(ON.moves);
-  const mine=ON.w===ME?'w':ON.b===ME?'b':null;
-  G={mode:'online',gid:gameId,human:mine||'w',spectator:!mine,level:G.level,flip:firstOpen?mine==='b':G.flip,hist:r.hist,sans:r.sans,lasts:r.lasts};
-  if(!(sel>=0&&cur().b[sel]&&E.col(cur().b[sel])===cur().t)){sel=-1;targets=[];}
-  render();
-}
+function quitterFile(){act(s=>{if(!s.queue.some(q=>q.id===ME))return null;s.queue=s.queue.filter(q=>q.id!==ME);return s;},s=>!s.queue.some(q=>q.id===ME));}
 function sendMove(m){
-  ON.moves=ON.moves.concat(m.f+'.'+m.to+(m.pr||''));
-  saveOn();sendState();
-  if(!conn)netErr='Ton adversaire est déconnecté : ton coup lui sera envoyé dès son retour.';
-  render();
+  const code=m.f+'.'+m.to+(m.pr||''),id=gameId,n0=ON?ON.moves.length:0;
+  act(s=>{
+    const g=s.game;if(!g||g.id!==id||g.moves.length!==n0||endInfo(g).over)return null;
+    const c=colorOf(g,ME);if(!c||toMove(g)!==c)return null;
+    g.moves=g.moves.concat(code);if(!replay(g.moves).ok)return null;
+    g.last=now();if(endInfo(g).over)g.end=now();
+    return s;
+  },s=>!!(s.game&&s.game.id===id&&s.game.moves[n0]===code));
 }
 function resign(){
-  if(!ON||G.spectator||outcome().over)return;
+  if(!ON||!colorOf(ON,ME)||endInfo(ON).over)return;
   if(!confirmResign){confirmResign=true;renderOnline();return;}
-  confirmResign=false;ON.resign=G.human;saveOn();sendState();render();
+  confirmResign=false;const id=gameId;
+  act(s=>{const g=s.game,c=colorOf(g,ME);if(!g||g.id!==id||!c||endInfo(g).over)return null;g.resign=c;g.end=now();return s;},s=>!!(s.game&&s.game.id===id&&s.game.resign));
 }
-async function copyLink(){
-  try{await navigator.clipboard.writeText(link());copied=true;}catch(err){const i=$('oLink');if(i)i.select();}
-  renderOnline();
+function rename(){
+  act(s=>{
+    let ch=false;
+    if(s.offer&&s.offer.id===ME&&s.offer.name!==myName){s.offer.name=myName;ch=true;}
+    for(const q of s.queue)if(q.id===ME&&q.name!==myName){q.name=myName;ch=true;}
+    const g=s.game;if(g){if(g.w===ME&&g.wn!==myName){g.wn=myName;ch=true;}if(g.b===ME&&g.bn!==myName){g.bn=myName;ch=true;}}
+    return ch?s:null;
+  },s=>!((s.offer&&s.offer.id===ME&&s.offer.name!==myName)||s.queue.some(q=>q.id===ME&&q.name!==myName)||(s.game&&((s.game.w===ME&&s.game.wn!==myName)||(s.game.b===ME&&s.game.bn!==myName)))));
 }
-async function shareLink(){
-  try{await navigator.share({title:'Partie d\'échecs',text:(myName||'Un ami')+' te défie aux échecs',url:link()});}catch(err){}
+function setName(v){myName=clean(v);store('echecs-pseudo',myName);clearTimeout(nameT);nameT=setTimeout(rename,700);}
+
+/* Étapes automatiques : calculées de la même façon chez tout le monde, donc sans conflit. */
+function autoStep(){
+  if(!conn||!gotState||pend)return;
+  const s=S,t=now();
+  if(s.offer&&s.offer.id===ME&&t-s.offer.at>OFFER_REFRESH&&!active(s)){const n=clone(s);n.offer.at=t;publish(n);return;}
+  if(s.offer&&s.offer.id!==ME&&t-s.offer.at>OFFER_TTL){const n=clone(s);n.offer=null;publish(n);return;}
+  const g=s.game;if(!g)return;
+  const info=endInfo(g);
+  if(!info.over&&t-g.last>MOVE_TTL){const n=clone(s);n.game.resign=toMove(g);n.game.tout=true;n.game.end=g.last+MOVE_TTL;publish(n);return;}
+  if(info.over&&s.queue.length&&t-(g.end||g.last)>NEXT_DELAY){
+    const n=clone(s),q=n.queue,win=info.res==='1-0'?{id:g.w,name:g.wn}:info.res==='0-1'?{id:g.b,name:g.bn}:null;
+    const nid=(g.id.slice(1)+'abcdefghjkmnpqrstuvwxyz23456789'[n.v%31]).slice(0,12),start=(g.end||g.last)+NEXT_DELAY;
+    let a,b;
+    if(win){a=q.shift();b=win;}
+    else if(q.length>=2){a=q.shift();b=q.shift();}
+    else{a=q.shift();b={id:g.w,name:g.wn};}
+    n.queue=q.filter(x=>x.id!==a.id&&x.id!==b.id);
+    n.game={id:nid,w:a.id,b:b.id,wn:a.name,bn:b.name,moves:[],resign:null,tout:false,last:start,end:0}; // le nouveau venu a les blancs
+    if(n.offer&&(n.offer.id===a.id||n.offer.id===b.id))n.offer=null;
+    publish(n);
+  }
+}
+
+function onState(){
+  ON=S.game;gameId=ON?ON.id:null;
+  if(!ON){G=fresh('online','w',2);G.spectator=true;sel=-1;targets=[];render();return;}
+  const firstOpen=G.mode!=='online'||G.gid!==gameId;
+  const r=replay(ON.moves),mine=colorOf(ON,ME);
+  G={mode:'online',gid:gameId,human:mine||'w',spectator:!mine,level:2,flip:mine==='b',hist:r.hist,sans:r.sans,lasts:r.lasts};
+  if(firstOpen)confirmResign=false;
+  if(!(sel>=0&&cur().b[sel]&&E.col(cur().b[sel])===cur().t&&!G.spectator)){sel=-1;targets=[];}
+  render();
 }
 
 function renderOnline(){
   const box=$('onBox');
-  if(!peerOK()){box.innerHTML='<p class="msg"><b>'+NOLIB+'</b></p>';return;}
-  const over=ON&&outcome().over,full=ON&&ON.w&&ON.b;
-  let btn;
-  if(gameId&&role==='host'&&ON&&!full)btn='<button class="btn big" id="oCancel">Annuler</button>';
-  else if(gameId&&ON&&full&&!over&&!G.spectator)btn='<button class="btn big" id="oResign">'+(confirmResign?'Confirmer l\'abandon':'Abandonner')+'</button>';
-  else btn='<button class="btn main big" id="oStart"'+(accepting||(gameId&&!ON)?' disabled':'')+'>Commencer</button>';
-  box.innerHTML=btn+(netErr?'<p class="msg">'+esc(netErr)+'</p>':'');
+  if(!libOK()){box.innerHTML='<p class="msg"><b>'+NOLIB+'</b></p>';return;}
+  if(!gotState){box.innerHTML='<p class="msg">Connexion à la salle…</p>';return;}
+  const g=S.game,info=endInfo(g),act_=active(S),mine=colorOf(act_&&g,ME),inQ=S.queue.findIndex(q=>q.id===ME);
+  const nameField='<input class="inp" id="oName" maxlength="24" placeholder="Ton nom" aria-label="Ton nom" autocomplete="nickname" value="'+esc(myName)+'">';
+  let h='';
+  if(mine){
+    h+='<button class="btn big" id="oResign">'+(confirmResign?'Confirmer l\'abandon':'Abandonner')+'</button>';
+  }else if(S.offer&&S.offer.id===ME){
+    h+='<p class="wait"><span class="dot"></span><b>Ta proposition est visible par tous les visiteurs.</b></p><button class="btn big" id="oCancel">Annuler</button>';
+  }else if(S.offer&&!act_){
+    h+='<p class="msg"><b>'+esc(S.offer.name||'Un joueur')+'</b> propose une partie. Le premier qui accepte joue.</p>'+nameField+'<button class="btn main big" id="oAccept">Accepter le défi</button>';
+  }else if(!act_&&!(info.over&&S.queue.length)){
+    h+=nameField+'<button class="btn main big" id="oStart">Commencer</button>';
+  }else if(inQ>=0){
+    h+='<p class="msg">Tu es <b>n° '+(inQ+1)+'</b> dans la file d\'attente.</p><button class="btn big" id="oLeaveQ">Quitter la file</button>';
+  }else{
+    h+=nameField+'<button class="btn main big" id="oJoinQ">Rejoindre la file d\'attente</button>';
+  }
+  if(S.queue.length)h+='<div class="q"><h2>File d\'attente</h2><ol class="lst">'+S.queue.map((q,i)=>'<li><span>'+(i+1)+'. '+esc(q.name||'Anonyme')+(q.id===ME?' (toi)':'')+'</span></li>').join('')+'</ol></div>';
+  if(netErr)h+='<p class="msg">'+esc(netErr)+'</p>';
+  const f=document.activeElement&&document.activeElement.id==='oName'?[document.activeElement.selectionStart,document.activeElement.selectionEnd]:null;
+  box.innerHTML=h;
+  if(f){const i=$('oName');if(i){i.focus();try{i.setSelectionRange(f[0],f[1]);}catch(err){}}}
 }
 $('onBox').addEventListener('click',e=>{
-  const b=e.target.closest('button');if(!b)return;
-  if(b.id==='oStart'){if(gameId)leaveGame();commencer();return;}
-  if(b.id==='oCancel'){cancelWaiting();return;}
-  if(b.dataset.acc){acceptGame(waiting[+b.dataset.acc]);return;}
-  if(b.id==='oCopy'){copyLink();return;}
-  if(b.id==='oShare'){shareLink();return;}
-  if(b.id==='oBack'){enterLobby();return;}
-  if(b.id==='oResign'){resign();return;}
-  if(b.closest('#oCol')){wantColor=b.dataset.v;renderOnline();return;}
-  if(b.dataset.open){openGame(b.dataset.open);}
+  const b=e.target.closest('button');if(!b)return;netErr='';
+  if(b.id==='oStart')commencer();
+  else if(b.id==='oCancel')annuler();
+  else if(b.id==='oAccept')accepter();
+  else if(b.id==='oJoinQ')rejoindreFile();
+  else if(b.id==='oLeaveQ')quitterFile();
+  else if(b.id==='oResign')resign();
 });
-let nameT=0;
-document.addEventListener('input',e=>{
-  if(e.target.id!=='meName')return;
-  myName=clean(e.target.value);store('echecs-pseudo',myName);
-  if(ON&&!G.spectator){if(G.human==='w')ON.wn=myName;else ON.bn=myName;saveOn();clearTimeout(nameT);nameT=setTimeout(sendState,400);}
-});
-$('onBox').addEventListener('input',e=>{if(e.target.id==='oName'){myName=clean(e.target.value);store('echecs-pseudo',myName);}});
-window.addEventListener('hashchange',()=>{
-  const id=location.hash.startsWith('#p-')?location.hash.slice(3):'';
-  if(id&&id!==gameId)openGame(id);
-});
+document.addEventListener('input',e=>{if(e.target.id==='oName'||e.target.id==='meName')setName(e.target.value);});
+function enterLobby(){}
+function leaveGame(){}
+function loadLocal(){return null;}
 
 function start(){
   G=fresh('online','w',2);G.spectator=true;
-  const linked=location.hash.startsWith('#p-')?location.hash.slice(3):'';
-  const last=store('echecs-courante');
-  if(validId(linked))openGame(linked);
-  else if(validId(last)&&loadOn(last))openGame(last);
-  else enterLobby();
+  render();connect();
+  setInterval(()=>{checkPending();autoStep();},2000);
 }
 start();
 }
